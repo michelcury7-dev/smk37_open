@@ -5,7 +5,7 @@ Read from `EP-MK1.pd` (voice subpatch, 32 identical copies) and `EP-MK1.txt`
 translation of this graph and is the reference used by the tests.
 
     note-on (after 2 ms)
-      H = half-sine pulse, length = one period (1000/f0 ms), height 2^(-5(1-(vel-1)/100))
+      H = half-sine pulse, length = one period (1000/f0 ms), height 2^(-5(1-(vel-1)/126))
       (cos~ of 0.5*ramp+0.75  ==  sin(pi t/T))
 
     Tone bar     bar  = BPF_constantskirt(H + noteoffPulse, f0, Q=1000)   (Q=10 after note-off)
