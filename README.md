@@ -1,3 +1,5 @@
+> **mk1-rhodes edition:** this tree adds an electric-piano layer (EP-MK1 model) on MIDI channel 1. See [mk1-rhodes/README.md](mk1-rhodes/README.md).
+
 # SMK37 OPEN V01
 
 English · [简体中文](README.zh-CN.md)
