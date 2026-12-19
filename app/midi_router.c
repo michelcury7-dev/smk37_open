@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
 #include "instrument.h"
 #include "fm1_engine_control.h"
+#include "ep_layer.h"
 #include <string.h>
 #ifdef FM1_HOST_TEST
 #include <stdatomic.h>
@@ -73,6 +74,7 @@ static void recover(unsigned port)
 }
 void groove_midi_panic(void)
 {
+    ep_layer_panic();
     fm1_engine_pause();
     for (unsigned i = 0; i < 3; ++i) {
         events[i].read = events[i].write; events[i].seen = events[i].lost;
@@ -122,6 +124,7 @@ void groove_midi_init(void)
     memset(events, 0, sizeof events); memset(output, 0, sizeof output);
     groove_midi_defaults(&config);
     ready_seen = dropped = clock_seen = 0; groove_midi_clock_reset();
+    ep_layer_init();
 }
 unsigned groove_midi_setting(unsigned track, unsigned parameter)
 {
@@ -331,7 +334,7 @@ int groove_midi_local(const uint8_t *m, size_t n)
     /* An Off/unmapped channel is intentionally silent, not a queue failure.
      * The panel interprets failure as a lost key and performs a global reset. */
     if (!targets) return 0;
-    int result = (config.flags & LOCAL_OFF) ? 0 : fm1_midi_post(m, n);
+    int result = (config.flags & LOCAL_OFF) ? 0 : ep_layer_claim(0, m, n) ? 0 : fm1_midi_post(m, n);
     if (result) { groove_midi_panic(); return result; }
     if (!(config.flags & LIVE_OUT)) return 0;
     unsigned note = (m[0] & 0xe0U) == 0x80U, sent_channels = 0;
@@ -372,7 +375,7 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     if (source >= 3 || !m || !n || n > 3) return;
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
-    (void)fm1_midi_post(m, n);
+    if (!ep_layer_claim(1, m, n)) (void)fm1_midi_post(m, n);
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
     if (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock)) {
         unsigned ports = config.thru & 7U & ~(1U << source) & fm1_midi_output_ports();
@@ -380,3 +383,8 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     }
 }
 uint32_t groove_midi_dropped(void) { return dropped; }
+
+/* mk1-rhodes electric-piano layer. Included here (not compiled on its own) so that Build.ps1 applies this
+ * unit's size-optimised, non-LTO flags to it: the firmware image is within a few KB of the packager limit. */
+#include "ep_mk1.inc"
+#include "ep_layer.inc"
