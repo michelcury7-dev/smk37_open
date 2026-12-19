@@ -1,0 +1,129 @@
+name: Build mk1-rhodes firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, mk1-rhodes]
+    paths: ['app/**', 'sdk/**', 'mk1-rhodes/**', '.github/workflows/build.yml']
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install numpy scipy
+      - name: DSP core vs. the original patch graph
+        run: make -C mk1-rhodes test
+      - name: Firmware layer with the real SDK headers
+        run: make -C mk1-rhodes test-layer
+
+  firmware:
+    needs: host-tests
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [pro, elite]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar e extrair toolchain PI32
+        shell: pwsh
+        env:
+          PI32_URL: ${{ secrets.PI32_TOOLCHAIN_URL }}
+        run: |
+          if (-not $env:PI32_URL) {
+            throw "Configure o secret PI32_TOOLCHAIN_URL com a URL direta do pi32.zip."
+          }
+          New-Item -ItemType Directory -Force -Path C:\JL | Out-Null
+
+          $zip = "$env:RUNNER_TEMP\pi32.zip"
+          curl.exe -fL --retry 3 -o $zip $env:PI32_URL
+
+          $size = (Get-Item $zip).Length
+          Write-Host "Tamanho transferido: $size bytes"
+          if ($size -lt 1000000) {
+            throw "Arquivo muito pequeno ($size bytes). Verifique a URL em PI32_TOOLCHAIN_URL."
+          }
+
+          Expand-Archive -Path $zip -DestinationPath C:\JL -Force
+
+          $clang = Get-ChildItem -Path C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clang) {
+            throw "clang.exe nao encontrado dentro de C:\JL."
+          }
+          $pi32Dir = Split-Path -Parent (Split-Path -Parent $clang.FullName)
+          Write-Host "Toolchain encontrado em: $pi32Dir"
+          "FM1_PI32_TOOLCHAIN=$pi32Dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Build ${{ matrix.model }} firmware package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:FM1_PI32_TOOLCHAIN) {
+            $toolchain = $env:FM1_PI32_TOOLCHAIN
+          } else {
+            $clang = Get-ChildItem -Path C:\JL -Recurse -Filter clang.exe | Select-Object -First 1
+            $toolchain = $clang.Directory.Parent.FullName     # the "pi32" directory that holds bin\
+          }
+          "Using toolchain $toolchain"
+          & .\sdk\Build.ps1 -Model ${{ matrix.model }} -FirmwareOnly -Toolchain $toolchain *>&1 | Tee-Object -FilePath build-log.txt
+          $out = "build\${{ matrix.model }}\generated\SMK37_$('${{ matrix.model }}'.ToUpper())_OPEN.fwsc"
+          if (-not (Test-Path $out)) { throw "Package not produced: $out" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $name = "SMK37_$('${{ matrix.model }}'.ToUpper())_MK1_RHODES.fwsc"
+          Copy-Item $out "dist\$name"
+          (Get-FileHash "dist\$name" -Algorithm SHA256).Hash + "  $name" | Tee-Object "dist\$name.sha256"
+
+      - name: Report image size (limit 453921 bytes)
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path build-log.txt) {
+            $lines = @(Select-String -Path build-log.txt -Pattern 'app image|does not fit|Exception|Offline package' | ForEach-Object { $_.Line })
+            $lines
+            $text = "### ${{ matrix.model }}: image size (the limit is 453921 bytes)`n" + ($lines -join "`n")
+            $text | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } else { "no build-log.txt (the build did not start)" }
+
+      - name: Upload package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMK37_${{ matrix.model }}_MK1_RHODES
+          path: dist/*
+
+      - name: Build the browser workbench with the firmware embedded (official flashing page)
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:FM1_PI32_TOOLCHAIN) {
+            $clang = Get-ChildItem -Path C:\JL -Recurse -Filter clang.exe | Select-Object -First 1
+            $env:FM1_PI32_TOOLCHAIN = $clang.Directory.Parent.FullName
+          }
+          # The SDK requires the HTTPS URL of the matching source archive for distribution builds.
+          $env:FM1_SOURCE_URL = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
+          .\build.bat ${{ matrix.model }} --package
+          if ($LASTEXITCODE -ne 0) { throw 'workbench build failed' }
+          New-Item -ItemType Directory -Force workbench | Out-Null
+          Copy-Item "build\official-web\${{ matrix.model }}\SMK37-Open-Source.html" "workbench\SMK37_${{ matrix.model }}_MK1_RHODES_workbench.html"
+
+      - name: Upload workbench
+        if: success() && hashFiles('workbench/*.html') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbench_${{ matrix.model }}
+          path: workbench/*.html
+
+      - name: Upload build reports (also on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports_${{ matrix.model }}
+          path: |
+            build/${{ matrix.model }}/*.json
+            build/${{ matrix.model }}/sdk.map
+            build-log.txt
+          if-no-files-found: warn
