@@ -30,15 +30,19 @@ jobs:
       - name: Baixar e extrair toolchain PI32
         shell: pwsh
         env:
-          PI32_URL: ${{ secrets.PI32_TOOLCHAIN_URL }}
+          # Always download from this repository's own release, not the upstream/original fork.
+          PI32_URL: https://github.com/${{ github.repository }}/releases/download/toolchain-v1/pi32.zip
         run: |
-          if (-not $env:PI32_URL) {
-            throw "Configure o secret PI32_TOOLCHAIN_URL com a URL direta do pi32.zip."
-          }
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path C:\JL | Out-Null
 
           $zip = "$env:RUNNER_TEMP\pi32.zip"
-          curl.exe -fL --retry 3 -o $zip $env:PI32_URL
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Write-Host "Baixando PI32 Toolchain de: $env:PI32_URL"
+          curl.exe -fL --retry 3 --retry-all-errors -o $zip $env:PI32_URL
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $zip)) {
+            throw "Falha ao baixar PI32 Toolchain. Verifique a release toolchain-v1 em $env:GITHUB_REPOSITORY."
+          }
 
           $size = (Get-Item $zip).Length
           Write-Host "Tamanho transferido: $size bytes"
